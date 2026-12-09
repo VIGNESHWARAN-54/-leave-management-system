@@ -1,0 +1,24 @@
+vigneshwaran0422@gmail.com - test employee
+mvigneshwaran54@gmail.com -  manager
+mvigneshwaran54@outlook.com -  hr
+
+==================================================================
+Confirm Inbox Links (since topics were recreated)
+
+Check your inboxes for any fresh confirmation emails:
+
+vigneshwaran0422@gmail.com - SES verification (if not already verified)
+mvigneshwaran54@gmail.com - SES verification + new SNS Manager subscription confirmation
+mvigneshwaran54@outlook.com - SES verification + new SNS HR subscription confirmation
+
+==============================================================================================
+
+s3_website_url = "http://leaveflow-frontend-ww5n8r.s3-website.ap-south-2.amazonaws.com/"  -- link in s3 
+
+====================================================================================================
+Sign in with any of your 3 accounts 
+(vigneshwaran0422@gmail.com, 
+mvigneshwaran54@gmail.com,
+ mvigneshwaran54@outlook.com),---- password: LeaveFlow@2026.
+
+aws s3 sync "/mnt/d/AWS Cloud Intern/Month-2/Task-1/frontend/dist" s3://leaveflow-frontend-ww5n8r/ --delete  --- (update config "ww5n8r")

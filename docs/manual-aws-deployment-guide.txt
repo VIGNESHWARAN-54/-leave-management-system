@@ -1,0 +1,342 @@
+================================================================================
+LEAVEFLOW - MANUAL AWS DEPLOYMENT GUIDE (WITHOUT TERRAFORM)
+Step-by-Step AWS Console Resource Creation, Configuration & Deployment
+================================================================================
+
+IMPORTANT: Create ALL resources below in ONE AWS Region (for example: ap-south-2).
+Keep a notepad open to copy-paste ARNs, IDs, and URLs between steps.
+
+
+--------------------------------------------------------------------------------
+1. AMAZON DYNAMODB (3 TABLES)
+--------------------------------------------------------------------------------
+Go to: AWS Console -> DynamoDB -> Tables -> Create table
+
+[Table 1] leave_requests
+  - Table name         : leave_requests
+  - Partition key (PK) : employee_id   (Type: String)
+  - Sort key (SK)      : request_id    (Type: String)
+  - Table settings     : Customize settings -> Read/write capacity: On-demand
+  - After table is created -> open "Indexes" tab -> Create Global Secondary Index:
+      * Index name     : status-index
+      * Partition key  : status        (Type: String)
+      * Sort key       : created_at    (Type: String)
+      * Projected attr : All
+
+[Table 2] leave_balances
+  - Table name         : leave_balances
+  - Partition key (PK) : employee_id   (Type: String)
+  - Sort key (SK)      : balance_key   (Type: String)   (format: <leave_type>#<year>, e.g. sick#2026)
+  - Capacity mode      : On-demand
+
+[Table 3] leave_config
+  - Table name         : leave_config
+  - Partition key (PK) : leave_type    (Type: String)
+  - Capacity mode      : On-demand
+  - Note: leaveflow-query-handler automatically seeds 4 leave types (sick, casual,
+    earned, unpaid) the first time GET /config is called. Or you can add items manually
+    under Explore table items -> Create item (JSON):
+      1) {"leave_type":{"S":"sick"},"display_name":{"S":"Sick Leave"},"annual_quota":{"N":"12"},"carry_forward_allowed":{"BOOL":false},"max_carry_forward":{"N":"0"},"requires_hr_over_days":{"N":"5"},"color":{"S":"#ef4444"},"description":{"S":"Medical recovery and health emergencies."}}
+      2) {"leave_type":{"S":"casual"},"display_name":{"S":"Casual Leave"},"annual_quota":{"N":"10"},"carry_forward_allowed":{"BOOL":false},"max_carry_forward":{"N":"0"},"requires_hr_over_days":{"N":"5"},"color":{"S":"#f59e0b"},"description":{"S":"Short-notice personal matters."}}
+      3) {"leave_type":{"S":"earned"},"display_name":{"S":"Earned / Annual Leave"},"annual_quota":{"N":"18"},"carry_forward_allowed":{"BOOL":true},"max_carry_forward":{"N":"8"},"requires_hr_over_days":{"N":"5"},"color":{"S":"#3b82f6"},"description":{"S":"Planned vacations and extended time off."}}
+      4) {"leave_type":{"S":"unpaid"},"display_name":{"S":"Unpaid Leave (LOP)"},"annual_quota":{"N":"30"},"carry_forward_allowed":{"BOOL":false},"max_carry_forward":{"N":"0"},"requires_hr_over_days":{"N":"5"},"color":{"S":"#8b5cf6"},"description":{"S":"Loss-of-pay leave."}}
+
+
+--------------------------------------------------------------------------------
+2. AMAZON SES (EMAIL NOTIFICATIONS)
+--------------------------------------------------------------------------------
+Go to: AWS Console -> Amazon Simple Email Service (SES) -> Verified identities
+
+1. Click "Create identity" -> Identity type: "Email address".
+2. Verify ALL test emails (required while account is in SES Sandbox):
+   - Sender email    (FROM_EMAIL, e.g. vigneshwaran0422@gmail.com)
+   - Employee email  (e.g. vigneshwaran0422@gmail.com)
+   - Manager email   (e.g. mvigneshwaran54@gmail.com)
+   - HR Admin email  (e.g. mvigneshwaran54@outlook.com)
+3. Open each inbox and click the AWS SES verification link until status = "Verified".
+
+
+--------------------------------------------------------------------------------
+3. AMAZON SNS (MANAGER & HR APPROVAL ALERTS)
+--------------------------------------------------------------------------------
+Go to: AWS Console -> Simple Notification Service (SNS) -> Topics -> Create topic
+
+[Topic 1] Manager Alerts
+  - Type             : Standard
+  - Name             : leaveflow-manager-notifications
+  - Copy & Save ARN  : _____________________________ (MANAGER_TOPIC_ARN)
+  - Click "Create subscription":
+      * Protocol     : Email
+      * Endpoint     : <your manager email>
+  - Open Manager email inbox -> click "Confirm subscription".
+
+[Topic 2] HR Admin Alerts (> 5 days escalation)
+  - Type             : Standard
+  - Name             : leaveflow-hr-notifications
+  - Copy & Save ARN  : _____________________________ (HR_TOPIC_ARN)
+  - Click "Create subscription":
+      * Protocol     : Email
+      * Endpoint     : <your HR email>
+  - Open HR email inbox -> click "Confirm subscription".
+
+
+--------------------------------------------------------------------------------
+4. AMAZON S3 (STATIC WEBSITE HOSTING FOR FRONTEND)
+--------------------------------------------------------------------------------
+Go to: AWS Console -> S3 -> Create bucket
+
+1. Bucket name: unique lowercase name (e.g. leaveflow-frontend-2026)
+2. Object Ownership: ACLs disabled (recommended)
+3. Block Public Access settings: UNCHECK "Block all public access" and acknowledge warning.
+4. Create bucket.
+5. Open Bucket -> "Properties" tab -> scroll to "Static website hosting" -> Edit:
+   - Static website hosting : Enable
+   - Hosting type           : Host a static website
+   - Index document         : index.html
+   - Error document         : index.html
+   - Save changes.
+   - Copy & Save the "Bucket website endpoint" URL:
+     http://<bucket-name>.s3-website.<region>.amazonaws.com/   (S3_WEBSITE_URL)
+6. Open Bucket -> "Permissions" tab -> Bucket policy -> Edit -> paste:
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Sid": "PublicReadGetObject",
+         "Effect": "Allow",
+         "Principal": "*",
+         "Action": "s3:GetObject",
+         "Resource": "arn:aws:s3:::<YOUR-BUCKET-NAME>/*"
+       }
+     ]
+   }
+   (Replace <YOUR-BUCKET-NAME> with your actual bucket name and Save.)
+
+
+--------------------------------------------------------------------------------
+5. AMAZON COGNITO (AUTHENTICATION & ROLES)
+--------------------------------------------------------------------------------
+Go to: AWS Console -> Amazon Cognito -> User pools -> Create user pool
+
+1. Authentication providers:
+   - Cognito user pool sign-in options: Email
+2. Security requirements:
+   - Password policy: Cognito defaults (Min 8 chars, upper, lower, number)
+   - MFA: No MFA (or Optional)
+3. Sign-up experience:
+   - Custom attributes -> Add custom attribute:
+       * Name: employee_id | Type: String | Mutable: Yes
+4. Message delivery:
+   - Send email with Cognito (or SES)
+5. Integrate your app:
+   - User pool name   : leaveflow-user-pool
+   - App type         : Public client
+   - App client name  : leaveflow-spa-client
+   - Client secret    : Don't generate a client secret
+   - Hosted UI        : Optional (only needed for localhost; S3 HTTP uses direct sign-in)
+   - Authentication flows (under App client -> Login / Auth flows):
+       ENABLE: ALLOW_USER_PASSWORD_AUTH
+       ENABLE: ALLOW_USER_SRP_AUTH
+       ENABLE: ALLOW_REFRESH_TOKEN_AUTH
+   - If using Hosted UI for localhost testing:
+       * Callback URL : http://localhost:5173/
+       * Sign-out URL : http://localhost:5173/
+       * OAuth grant  : Authorization code grant
+       * Scopes       : openid, email, profile
+6. After creating User Pool, copy & save:
+   - User Pool ID     : _____________________________ (VITE_COGNITO_USER_POOL_ID)
+   - App Client ID    : _____________________________ (VITE_COGNITO_CLIENT_ID)
+7. Create 3 User Groups ("Groups" tab -> Create group):
+   - Employee
+   - Manager
+   - HR_Admin
+8. Create 3 Test Users ("Users" tab -> Create user):
+   - User 1 (Employee): email + password (e.g. LeaveFlow@2026), mark email verified,
+     add to group "Employee", set attribute custom:employee_id = EMP-101
+   - User 2 (Manager) : email + password, mark email verified,
+     add to group "Manager", set attribute custom:employee_id = MGR-201
+   - User 3 (HR Admin): email + password, mark email verified,
+     add to group "HR_Admin", set attribute custom:employee_id = HR-301
+
+
+--------------------------------------------------------------------------------
+6. AWS IAM PERMISSIONS (FOR LAMBDA & STEP FUNCTIONS EXECUTION ROLES)
+--------------------------------------------------------------------------------
+Note: When creating Lambda functions and Step Functions in the Console, AWS can
+auto-create basic roles for you. You MUST attach the required permissions below
+to those roles so they can talk to DynamoDB, SNS, SES, and Step Functions:
+
+[A] Lambda Execution Role Permissions (attach to all 5 Lambda roles, or share 1 role):
+  - AWSLambdaBasicExecutionRole (CloudWatch Logs)
+  - Inline policy allowing:
+      * dynamodb:GetItem, PutItem, UpdateItem, Query, Scan on:
+          - leave_requests (+ leave_requests/index/*)
+          - leave_balances
+          - leave_config
+      * sns:Publish on both SNS Topic ARNs
+      * ses:SendEmail, ses:SendRawEmail on *
+      * states:StartExecution, states:SendTaskSuccess, states:SendTaskFailure on *
+
+[B] Step Functions Execution Role Permissions:
+  - Inline policy allowing:
+      * lambda:InvokeFunction on leaveflow-decision-handler and leaveflow-finalize-handler
+
+
+--------------------------------------------------------------------------------
+7. AWS LAMBDA (5 FUNCTIONS - RUNTIME: Node.js 20.x)
+--------------------------------------------------------------------------------
+Go to: AWS Console -> Lambda -> Functions -> Create function
+For each function: Author from scratch | Runtime: Node.js 20.x | Handler: index.handler
+Copy code from backend/lambdas/<folder>/index.mjs into index.mjs in the Console Code tab
+and click "Deploy".
+
+[Function 1] leaveflow-submit-handler
+  - Source file : backend/lambdas/submit-handler/index.mjs
+  - Timeout     : 15 seconds
+  - Environment variables:
+      REQUESTS_TABLE    = leave_requests
+      BALANCES_TABLE    = leave_balances
+      CONFIG_TABLE      = leave_config
+      FROM_EMAIL        = <your verified SES sender email>
+      STATE_MACHINE_ARN = <fill in after Step 8>
+
+[Function 2] leaveflow-decision-handler
+  - Source file : backend/lambdas/decision-handler/index.mjs
+  - Timeout     : 15 seconds
+  - Environment variables:
+      REQUESTS_TABLE    = leave_requests
+      MANAGER_TOPIC_ARN = <Manager SNS Topic ARN from Step 3>
+      HR_TOPIC_ARN      = <HR SNS Topic ARN from Step 3>
+      TOKEN_SECRET      = <any strong 32+ char secret string for HMAC signing>
+      API_BASE_URL      = <fill in after Step 9>
+
+[Function 3] leaveflow-finalize-handler
+  - Source file : backend/lambdas/finalize-handler/index.mjs
+  - Timeout     : 15 seconds
+  - Environment variables:
+      REQUESTS_TABLE = leave_requests
+      BALANCES_TABLE = leave_balances
+      FROM_EMAIL     = <your verified SES sender email>
+
+[Function 4] leaveflow-query-handler
+  - Source file : backend/lambdas/query-handler/index.mjs
+  - Timeout     : 15 seconds
+  - Environment variables:
+      REQUESTS_TABLE = leave_requests
+      BALANCES_TABLE = leave_balances
+      CONFIG_TABLE   = leave_config
+
+[Function 5] leaveflow-weekly-carryforward
+  - Source file : backend/lambdas/weekly-carryforward/index.mjs
+  - Timeout     : 30 seconds
+  - Environment variables:
+      BALANCES_TABLE = leave_balances
+      CONFIG_TABLE   = leave_config
+      FROM_EMAIL     = <your verified SES sender email>
+
+Copy & Save the ARNs of:
+  - leaveflow-decision-handler : _____________________________
+  - leaveflow-finalize-handler : _____________________________
+
+
+--------------------------------------------------------------------------------
+8. AWS STEP FUNCTIONS (MULTI-LEVEL APPROVAL STATE MACHINE)
+--------------------------------------------------------------------------------
+Go to: AWS Console -> Step Functions -> State machines -> Create state machine
+
+1. Name: leaveflow-approval-workflow
+2. Type: Standard  (IMPORTANT: Express workflows do NOT support waitForTaskToken!)
+3. Definition (Code tab):
+   - Open step-functions/leave-approval.asl.json from this project and paste it.
+   - Replace "${DecisionLambdaArn}" with leaveflow-decision-handler ARN.
+   - Replace "${FinalizeLambdaArn}" with leaveflow-finalize-handler ARN.
+4. Create state machine -> Copy & Save State Machine ARN.
+5. Go back to Lambda -> leaveflow-submit-handler -> Configuration -> Environment variables:
+   - Set STATE_MACHINE_ARN = <your State Machine ARN>
+
+
+--------------------------------------------------------------------------------
+9. AMAZON API GATEWAY (HTTP API + COGNITO JWT AUTH)
+--------------------------------------------------------------------------------
+Go to: AWS Console -> API Gateway -> Create API -> HTTP API -> Build
+
+1. API name: leaveflow-http-api
+2. Add Integrations & Routes:
+   [Route Group A -> Target: leaveflow-query-handler]
+     - GET  /config
+     - PUT  /config/{leave_type}
+     - GET  /balances
+     - GET  /leaves
+     - GET  /leaves/all
+   [Route B -> Target: leaveflow-submit-handler]
+     - POST /leaves
+   [Route C -> Target: leaveflow-decision-handler]
+     - POST /leaves/{request_id}/decision
+     - GET  /leaves/email-action      (KEEP PUBLIC - NO AUTHORIZER!)
+   [Route D -> Target: leaveflow-weekly-carryforward]
+     - POST /admin/carry-forward
+3. Stages: Keep "$default" with Auto-deploy enabled.
+4. Create JWT Authorizer ("Authorization" -> Manage authorizers -> Create):
+   - Authorizer type : JWT
+   - Name            : leaveflow-cognito-jwt
+   - Identity source : $request.header.Authorization
+   - Issuer URL      : https://cognito-idp.<REGION>.amazonaws.com/<USER_POOL_ID>
+   - Audience        : <APP_CLIENT_ID>
+5. Attach "leaveflow-cognito-jwt" Authorizer to ALL routes EXCEPT:
+   - DO NOT attach to "GET /leaves/email-action" (secured by HMAC token in URL).
+6. Configure CORS ("Develop -> CORS"):
+   - Access-Control-Allow-Origin  : http://localhost:5173, http://<S3-BUCKET>.s3-website.<REGION>.amazonaws.com
+   - Access-Control-Allow-Methods : GET, POST, PUT, OPTIONS
+   - Access-Control-Allow-Headers : Content-Type, Authorization
+   - Max age                      : 300
+7. Copy & Save the "Invoke URL" (e.g. https://abc123.execute-api.ap-south-2.amazonaws.com).
+8. Go back to Lambda -> leaveflow-decision-handler -> Configuration -> Environment variables:
+   - Set API_BASE_URL = <your API Gateway Invoke URL>  (no trailing slash)
+
+
+--------------------------------------------------------------------------------
+10. AMAZON EVENTBRIDGE (WEEKLY CARRY-FORWARD SCHEDULE)
+--------------------------------------------------------------------------------
+Go to: AWS Console -> Amazon EventBridge -> Buses -> Rules -> Create rule
+
+1. Name      : leaveflow-weekly-carry-forward
+2. Rule type : Schedule
+3. Schedule pattern (Cron): 0 9 ? * MON *    (Every Monday at 09:00 UTC)
+4. Target    : AWS service -> Lambda function -> leaveflow-weekly-carryforward
+5. Create rule.
+
+
+--------------------------------------------------------------------------------
+11. FRONTEND CONFIGURATION, BUILD & S3 DEPLOYMENT
+--------------------------------------------------------------------------------
+1. Open frontend/.env and fill in your saved values:
+     VITE_API_BASE_URL=https://<api-id>.execute-api.<region>.amazonaws.com
+     VITE_COGNITO_REGION=<region>
+     VITE_COGNITO_USER_POOL_ID=<user-pool-id>
+     VITE_COGNITO_CLIENT_ID=<app-client-id>
+     VITE_COGNITO_DOMAIN=
+     VITE_COGNITO_REDIRECT_URI=http://<your-s3-bucket>.s3-website.<region>.amazonaws.com/
+
+2. Build the static frontend bundle using Node.js:
+     cd frontend
+     npm install
+     npm run build
+   This outputs static HTML, CSS, and JS files into frontend/dist/.
+
+3. Deploy frontend/dist/ to S3:
+   - Manual Console method:
+       Open S3 -> <your-bucket> -> Upload -> upload ALL files and the "assets"
+       folder from inside frontend/dist/ (index.html must sit at the bucket root).
+   - OR CLI method:
+       aws s3 sync frontend/dist/ s3://<your-bucket-name>/ --delete
+
+4. Test Live Application:
+   - Open http://<your-bucket-name>.s3-website.<region>.amazonaws.com/
+   - Sign in with your Cognito Employee, Manager, and HR_Admin accounts.
+   - Verify:
+       * Submit <= 5 days -> SNS Manager link -> Approve -> SES email + balance deducted.
+       * Submit > 5 days  -> SNS Manager link -> SNS HR link -> Approve -> SES email.
+       * Submit > remaining balance -> AUTO_REJECTED + SES email.
+       * Submit overlapping approved dates -> AUTO_REJECTED + SES email.
+       * Manager/HR Console -> Team Absence Calendar + Download CSV Report + Edit Quota.
+================================================================================

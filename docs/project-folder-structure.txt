@@ -1,0 +1,296 @@
+================================================================================
+LEAVEFLOW - PROJECT FOLDER STRUCTURE & FILE PURPOSE REFERENCE
+================================================================================
+
+Task-1/
+├── .gitignore
+├── README.md
+│
+├── backend/
+│   └── lambdas/
+│       ├── submit-handler/
+│       │   └── index.mjs
+│       ├── decision-handler/
+│       │   └── index.mjs
+│       ├── finalize-handler/
+│       │   └── index.mjs
+│       ├── query-handler/
+│       │   └── index.mjs
+│       └── weekly-carryforward/
+│           └── index.mjs
+│
+├── step-functions/
+│   └── leave-approval.asl.json
+│
+├── terraform/
+│   ├── providers.tf
+│   ├── variables.tf
+│   ├── terraform.tfvars.example
+│   ├── terraform.tfvars                 (ignored by git - local private values)
+│   ├── dynamodb.tf
+│   ├── cognito.tf
+│   ├── sns_ses.tf
+│   ├── iam.tf
+│   ├── lambda.tf
+│   ├── step_functions.tf
+│   ├── api_gateway.tf
+│   ├── eventbridge.tf
+│   ├── s3.tf
+│   └── outputs.tf
+│
+├── frontend/
+│   ├── .env                             (ignored by git - live AWS endpoints)
+│   ├── .env.example
+│   ├── index.html
+│   ├── package.json
+│   ├── package-lock.json
+│   ├── vite.config.js
+│   ├── dist/                            (ignored by git - generated static build for S3)
+│   │   ├── index.html
+│   │   └── assets/
+│   │       ├── index-*.css
+│   │       └── index-*.js
+│   └── src/
+│       ├── main.jsx
+│       ├── App.jsx
+│       ├── config/
+│       │   └── awsConfig.js
+│       ├── services/
+│       │   ├── authService.js
+│       │   └── apiService.js
+│       ├── utils/
+│       │   └── dateUtils.js
+│       ├── styles/
+│       │   └── index.css
+│       └── components/
+│           ├── Navbar.jsx
+│           ├── EmployeeDashboard.jsx
+│           ├── ManagerHrDashboard.jsx
+│           ├── StatusBadge.jsx
+│           └── AwsSettingsModal.jsx
+│
+└── docs/
+    ├── aws-setup-guide.md
+    ├── balance-logic-walkthrough.md
+    ├── edge-case-report.md
+    ├── leaveflow-workflow.jpg
+    ├── manual-aws-deployment-guide.txt
+    ├── project-folder-structure.txt
+    └── project-workflow.md
+
+
+================================================================================
+FILE-BY-FILE PURPOSE
+================================================================================
+
+--------------------------------------------------------------------------------
+1. ROOT FILES
+--------------------------------------------------------------------------------
+- .gitignore
+    Excludes node_modules/, frontend/dist/, frontend/.env, terraform/.terraform/,
+    terraform/.build/, terraform/terraform.tfvars, and Terraform state files from Git.
+
+- README.md
+    Main GitHub repository overview, architecture diagram link, feature list,
+    folder map, and quick deployment steps.
+
+
+--------------------------------------------------------------------------------
+2. BACKEND LAMBDA FUNCTIONS (backend/lambdas/ - Node.js 20.x)
+--------------------------------------------------------------------------------
+- backend/lambdas/submit-handler/index.mjs
+    Handles POST /leaves:
+    * Reads leave rules from DynamoDB leave_config (no hardcoded quotas).
+    * Checks leave_requests for overlapping APPROVED dates (conflict detection).
+    * Checks leave_balances for sufficient remaining days (quota enforcement).
+    * Auto-rejects invalid/duplicate requests with reason + SES email.
+    * Writes valid requests as PENDING_MANAGER (does NOT deduct balance yet),
+      starts AWS Step Functions execution, and sends SES submission email.
+
+- backend/lambdas/decision-handler/index.mjs
+    Handles TWO flows:
+    * Invoked by Step Functions (waitForTaskToken): saves task_token in DynamoDB,
+      generates HMAC-SHA256 signed Approve/Reject URLs, and publishes SNS alert
+      to Manager (or HR Admin for >5 days).
+    * Invoked by API Gateway (GET /leaves/email-action or POST /leaves/{id}/decision):
+      verifies signed URL token (or JWT), and calls Step Functions SendTaskSuccess
+      to resume the approval workflow.
+
+- backend/lambdas/finalize-handler/index.mjs
+    Invoked by Step Functions at workflow completion:
+    * On final approval: atomically decrements leave_balances.remaining and
+      increments used (ConditionExpression: remaining >= days), marks request
+      APPROVED, and sends SES confirmation email.
+    * On rejection or 48h timeout: marks request REJECTED (balance untouched)
+      and sends SES rejection email.
+
+- backend/lambdas/query-handler/index.mjs
+    Handles API Gateway reads and rule updates:
+    * GET /config (auto-seeds leave_config if empty)
+    * PUT /config/{leave_type} (lets HR Admin edit annual quotas dynamically)
+    * GET /balances (auto-initializes employee balances & stores employee_email)
+    * GET /leaves (employee leave history)
+    * GET /leaves/all (all requests for Manager/HR console & absence calendar)
+
+- backend/lambdas/weekly-carryforward/index.mjs
+    Triggered weekly by EventBridge (and POST /admin/carry-forward):
+    * Reads leave_config for carry_forward_allowed rules.
+    * Re-credits eligible prior-year unused days up to max_carry_forward.
+    * Sends weekly leave balance summary emails to employees via Amazon SES.
+
+
+--------------------------------------------------------------------------------
+3. AWS STEP FUNCTIONS (step-functions/)
+--------------------------------------------------------------------------------
+- step-functions/leave-approval.asl.json
+    Amazon States Language (ASL) Standard state machine definition:
+    * WaitForManagerApproval (waitForTaskToken, 48h TimeoutSeconds: 172800)
+    * CheckManagerDecision (Choice: Rejected vs Approved + requires_hr_approval)
+    * WaitForHRApproval (for leaves > 5 days, 48h timeout)
+    * CheckHRDecision -> FinalizeApproval / MarkRejectedByApprover / MarkTimedOut
+
+
+--------------------------------------------------------------------------------
+4. TERRAFORM INFRASTRUCTURE AS CODE (terraform/)
+--------------------------------------------------------------------------------
+- terraform/providers.tf
+    Configures Terraform (>= 1.5.0) and AWS, Archive, and Random providers.
+
+- terraform/variables.tf
+    Declares input variables (aws_region, project_name, emails, bucket/domain).
+
+- terraform/terraform.tfvars.example
+    Template variable file showing required configuration values for GitHub users.
+
+- terraform/terraform.tfvars
+    Your private local values (region ap-south-2 and your 3 emails).
+
+- terraform/dynamodb.tf
+    Creates leave_requests (with status-index GSI), leave_balances, and
+    leave_config tables, plus seeds sick, casual, earned, and unpaid rules.
+
+- terraform/cognito.tf
+    Creates Cognito User Pool (custom:employee_id), SPA App Client, User Groups
+    (Employee, Manager, HR_Admin), Hosted UI domain, and 3 pre-configured test users.
+
+- terraform/sns_ses.tf
+    Registers SES email identities and creates SNS topics + email subscriptions
+    for Manager and HR Admin notifications.
+
+- terraform/iam.tf
+    Creates least-privilege IAM execution roles and policies for the 5 Lambda
+    functions and the Step Functions state machine.
+
+- terraform/lambda.tf
+    Packages each backend/lambdas/* folder into .zip archives and deploys all 5
+    Lambda functions with environment variables and generated HMAC TOKEN_SECRET.
+
+- terraform/step_functions.tf
+    Deploys the Standard Step Functions state machine using leave-approval.asl.json.
+
+- terraform/api_gateway.tf
+    Creates the HTTP API, CORS config, Cognito JWT Authorizer, protected routes,
+    public signed-token route GET /leaves/email-action, and Lambda invoke permissions.
+
+- terraform/eventbridge.tf
+    Creates the weekly Monday cron rule (cron(0 9 ? * MON *)) targeting
+    leaveflow-weekly-carryforward Lambda.
+
+- terraform/s3.tf
+    Creates the S3 bucket, disables public access block, enables Static Website
+    Hosting (index.html), and attaches a public GetObject read policy.
+
+- terraform/outputs.tf
+    Outputs API URL, Cognito IDs, S3 Bucket/URL, Topic/SFN ARNs, and a ready-to-use
+    frontend_env_snippet for frontend/.env.
+
+
+--------------------------------------------------------------------------------
+5. FRONTEND APPLICATION (frontend/ - React + Vite on Node.js)
+--------------------------------------------------------------------------------
+- frontend/package.json & frontend/package-lock.json
+    Node.js dependencies (react, react-dom, vite, @vitejs/plugin-react) & scripts.
+
+- frontend/vite.config.js
+    Vite bundler configuration outputting static files into frontend/dist/.
+
+- frontend/index.html
+    Root HTML shell mounting the React app.
+
+- frontend/.env & frontend/.env.example
+    Environment variables holding live API Gateway URL and Cognito configuration.
+
+- frontend/dist/
+    Production static HTML, CSS, and JS bundle uploaded to the S3 website bucket.
+
+- frontend/src/main.jsx
+    React entry point rendering App.jsx and loading styles/index.css.
+
+- frontend/src/App.jsx
+    Main application container: manages Cognito login state, password sign-in form,
+    data loading from API Gateway, and switching between Employee and Manager/HR views.
+
+- frontend/src/config/awsConfig.js
+    Reads build-time Vite .env variables and optional runtime localStorage overrides.
+
+- frontend/src/services/authService.js
+    Handles Amazon Cognito authentication (USER_PASSWORD_AUTH for S3 HTTP and
+    OAuth2 PKCE for localhost), JWT parsing, role mapping, and sign-out.
+
+- frontend/src/services/apiService.js
+    HTTP client sending authenticated Bearer JWT requests to Amazon API Gateway.
+
+- frontend/src/utils/dateUtils.js
+    Helper calculating inclusive calendar days between start_date and end_date.
+
+- frontend/src/styles/index.css
+    Responsive UI stylesheet (cards, forms, status badges, tables, absence calendar).
+
+- frontend/src/components/Navbar.jsx
+    Top navigation bar with portal tabs, signed-in user/role badge, Sign Out, and
+    AWS Config button.
+
+- frontend/src/components/EmployeeDashboard.jsx
+    Employee view: leave balance cards per type, apply-for-leave form (with >5d
+    multi-level approval notice), and leave history table with status badges.
+
+- frontend/src/components/ManagerHrDashboard.jsx
+    Manager/HR view: pending approvals queue (Approve/Reject), interactive monthly
+    team absence calendar, downloadable CSV leave report, HR rule quota editor,
+    and weekly carry-forward trigger button.
+
+- frontend/src/components/StatusBadge.jsx
+    Color-coded badge component for APPROVED, PENDING_MANAGER, PENDING_HR,
+    REJECTED, and AUTO_REJECTED statuses.
+
+- frontend/src/components/AwsSettingsModal.jsx
+    Modal allowing runtime inspection/update of API Gateway and Cognito settings.
+
+
+--------------------------------------------------------------------------------
+6. DOCUMENTATION & DELIVERABLES (docs/)
+--------------------------------------------------------------------------------
+- docs/aws-setup-guide.md
+    Markdown guide summarizing AWS resources needed for the project.
+
+- docs/manual-aws-deployment-guide.txt
+    Step-by-step plain-text guide for creating and deploying every AWS resource
+    manually in the AWS Console without Terraform.
+
+- docs/balance-logic-walkthrough.md
+    Deliverable document explaining leave_config rules, quota checks, deferred
+    balance decrement (preventing double counting), and weekly carry-forward logic.
+
+- docs/edge-case-report.md
+    Deliverable report detailing handling of insufficient balance, overlapping
+    approved dates, 48-hour approver inaction timeout, and invalid email tokens.
+
+- docs/project-workflow.md
+    End-to-end architecture explanation and Mermaid flowchart.
+
+- docs/leaveflow-workflow.jpg
+    High-resolution visual AWS architecture and workflow diagram image.
+
+- docs/project-folder-structure.txt
+    This file: complete project folder tree and file-by-file purpose reference.
+================================================================================

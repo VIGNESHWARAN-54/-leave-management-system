@@ -1,0 +1,11 @@
+aws_region   = "ap-south-2"
+project_name = "leaveflow"
+
+from_email     = "your-verified-sender@gmail.com"
+employee_email = "your-employee-email@gmail.com"
+manager_email  = "your-manager-email@gmail.com"
+hr_email       = "your-hr-email@outlook.com"
+
+# Leave empty to auto-generate unique suffixes
+cognito_domain_prefix = ""
+s3_bucket_name        = ""
