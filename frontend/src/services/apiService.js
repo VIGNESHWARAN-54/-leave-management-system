@@ -18,6 +18,7 @@ async function awsFetch(path, options = {}) {
   }
 
   const res = await fetch(`${config.apiBaseUrl}${path}`, {
+    cache: 'no-store',
     ...options,
     headers
   });

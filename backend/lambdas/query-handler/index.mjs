@@ -59,7 +59,10 @@ const DEFAULT_CONFIG = [
 function response(statusCode, body) {
   return {
     statusCode,
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store'
+    },
     body: JSON.stringify(body)
   };
 }
@@ -92,15 +95,34 @@ export const handler = async (event) => {
     if (method === 'PUT' && path.includes('/config/')) {
       const leaveType = event.pathParameters?.leave_type || path.split('/').pop();
       const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body || {};
+      const newQuota = Number(body.annual_quota);
       const updated = await ddb.send(
         new UpdateCommand({
           TableName: CONFIG_TABLE,
           Key: { leave_type: leaveType },
           UpdateExpression: 'SET annual_quota = :q',
-          ExpressionAttributeValues: { ':q': Number(body.annual_quota) },
+          ExpressionAttributeValues: { ':q': newQuota },
           ReturnValues: 'ALL_NEW'
         })
       );
+
+      // Sync updated annual_quota into current year's leave_balances records
+      const currentYear = new Date().getUTCFullYear();
+      const balScan = await ddb.send(new ScanCommand({ TableName: BALANCES_TABLE }));
+      for (const bal of balScan.Items || []) {
+        if (bal.leave_type === leaveType && Number(bal.year) === currentYear) {
+          const nextRemaining = Math.max(0, newQuota + (bal.carry_forward || 0) - (bal.used || 0));
+          await ddb.send(
+            new UpdateCommand({
+              TableName: BALANCES_TABLE,
+              Key: { employee_id: bal.employee_id, balance_key: bal.balance_key },
+              UpdateExpression: 'SET allocated = :a, remaining = :r',
+              ExpressionAttributeValues: { ':a': newQuota, ':r': nextRemaining }
+            })
+          );
+        }
+      }
+
       return response(200, updated.Attributes);
     }
 
@@ -134,16 +156,36 @@ export const handler = async (event) => {
           await ddb.send(new PutCommand({ TableName: BALANCES_TABLE, Item: item }));
           balances.push(item);
         }
-      } else if (currentEmployeeEmail) {
+      } else {
         for (const bal of balances) {
-          if (!bal.employee_email) {
+          const cfg = cfgItems.find((c) => c.leave_type === bal.leave_type);
+          const needsEmail = Boolean(currentEmployeeEmail && !bal.employee_email);
+          const needsQuotaSync = Boolean(
+            cfg && Number(bal.year) === year && Number(bal.allocated) !== Number(cfg.annual_quota)
+          );
+
+          if (needsQuotaSync) {
+            bal.allocated = Number(cfg.annual_quota);
+            bal.remaining = Math.max(
+              0,
+              bal.allocated + Number(bal.carry_forward || 0) - Number(bal.used || 0)
+            );
+          }
+          if (needsEmail) {
             bal.employee_email = currentEmployeeEmail;
+          }
+
+          if (needsQuotaSync || needsEmail) {
             await ddb.send(
               new UpdateCommand({
                 TableName: BALANCES_TABLE,
                 Key: { employee_id: bal.employee_id, balance_key: bal.balance_key },
-                UpdateExpression: 'SET employee_email = :em',
-                ExpressionAttributeValues: { ':em': currentEmployeeEmail }
+                UpdateExpression: 'SET allocated = :a, remaining = :r, employee_email = :em',
+                ExpressionAttributeValues: {
+                  ':a': Number(bal.allocated),
+                  ':r': Number(bal.remaining),
+                  ':em': bal.employee_email || ''
+                }
               })
             );
           }

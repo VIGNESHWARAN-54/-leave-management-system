@@ -12,10 +12,17 @@ export function getAwsConfig() {
     redirectUri: import.meta.env.VITE_COGNITO_REDIRECT_URI || window.location.origin + '/'
   };
 
+  const envSig = `${envConfig.apiBaseUrl}|${envConfig.clientId}`;
+
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (saved) {
       const parsed = JSON.parse(saved);
+      // Auto-clear stale runtime overrides whenever the deployed .env build changes
+      if (parsed._envSig && parsed._envSig !== envSig) {
+        localStorage.removeItem(STORAGE_KEY);
+        return envConfig;
+      }
       return {
         ...envConfig,
         ...parsed,
@@ -32,7 +39,8 @@ export function getAwsConfig() {
 
 export function saveRuntimeAwsConfig(partial) {
   const current = getAwsConfig();
-  const next = { ...current, ...partial };
+  const envSig = `${(import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')}|${import.meta.env.VITE_COGNITO_CLIENT_ID || ''}`;
+  const next = { ...current, ...partial, _envSig: envSig };
   localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   return next;
 }

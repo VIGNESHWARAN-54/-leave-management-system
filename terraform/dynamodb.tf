@@ -126,4 +126,9 @@ resource "aws_dynamodb_table_item" "seed_leave_config" {
   table_name = aws_dynamodb_table.leave_config.name
   hash_key   = aws_dynamodb_table.leave_config.hash_key
   item       = jsonencode(each.value)
+
+  # Seed once on creation; never overwrite HR Admin quota edits on future applies
+  lifecycle {
+    ignore_changes = [item]
+  }
 }

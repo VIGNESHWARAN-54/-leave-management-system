@@ -14,7 +14,7 @@ mvigneshwaran54@outlook.com - SES verification + new SNS HR subscription confirm
 
 cd "d:\AWS Cloud Intern\Month-2\Task-1\frontend" npm run build
 
-aws s3 sync "/mnt/d/AWS Cloud Intern/Month-2/Task-1/frontend/dist" s3://leaveflow-frontend-toel5n/ --delete  --- (update config "ww5n8r")
+aws s3 sync "/mnt/d/AWS Cloud Intern/Month-2/Task-1/frontend/dist" s3://leaveflow-frontend-vygrl7/ --delete  --- (update config "ww5n8r")
 
 ==============================================================================================
 
@@ -27,4 +27,4 @@ Sign in with any of your 3 accounts
 mvigneshwaran54@gmail.com,
  mvigneshwaran54@outlook.com),---- password: LeaveFlow@2026.
 
-aws s3 sync "/mnt/d/AWS Cloud Intern/Month-2/Task-1/frontend/dist" s3://leaveflow-frontend-toel5n/ --delete  --- (update config "ww5n8r")
+aws s3 sync "/mnt/d/AWS Cloud Intern/Month-2/Task-1/frontend/dist" s3://leaveflow-frontend-gr0o1m/ --delete  --- (update config "ww5n8r")

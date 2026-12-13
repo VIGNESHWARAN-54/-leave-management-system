@@ -182,6 +182,11 @@ export default function ManagerHrDashboard({
     if (!Number.isFinite(num) || num < 0) return;
     try {
       await onUpdateConfig(cfg.leave_type, { annual_quota: num });
+      setEditingQuota((prev) => {
+        const next = { ...prev };
+        delete next[cfg.leave_type];
+        return next;
+      });
       setBanner({
         type: 'success',
         text: `Updated ${cfg.display_name} annual quota to ${num} days in leave_config.`

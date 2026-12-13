@@ -145,6 +145,20 @@ export const handler = async (event) => {
         remaining: cfg.annual_quota
       };
       await ddb.send(new PutCommand({ TableName: BALANCES_TABLE, Item: balance }));
+    } else if (Number(balance.allocated) !== Number(cfg.annual_quota)) {
+      balance.allocated = Number(cfg.annual_quota);
+      balance.remaining = Math.max(
+        0,
+        balance.allocated + Number(balance.carry_forward || 0) - Number(balance.used || 0)
+      );
+      await ddb.send(
+        new UpdateCommand({
+          TableName: BALANCES_TABLE,
+          Key: { employee_id: employeeId, balance_key: balanceKey },
+          UpdateExpression: 'SET allocated = :a, remaining = :r',
+          ExpressionAttributeValues: { ':a': balance.allocated, ':r': balance.remaining }
+        })
+      );
     }
 
     if (balance.remaining < days) {

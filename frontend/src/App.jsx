@@ -126,7 +126,10 @@ export default function App() {
       <Navbar
         session={session}
         activeTab={activeTab}
-        setActiveTab={setActiveTab}
+        setActiveTab={(tab) => {
+          setActiveTab(tab);
+          loadData(session);
+        }}
         onOpenSettings={() => setShowAwsModal(true)}
         onCognitoLogin={() => startCognitoLogin().catch((e) => setError(e.message))}
         onLogout={() => {
