@@ -10,5 +10,6 @@ terraform/.build/
 terraform/terraform.tfstate
 terraform/terraform.tfstate.backup
 terraform/terraform.tfvars
-./terraform
-./Doc
+/terraform
+/Doc
+/README.md
